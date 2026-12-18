@@ -15,6 +15,9 @@ const CONFIG_FILES = ['js', 'ts', 'mjs', 'cjs', 'mts'].map(
 const FRAMEWORK = 'nuxt'
 const DRUXT_PACKAGE = /^(druxt|druxt-.+|@druxt\/.+)$/
 
+/** The package that is Druxt itself, under each naming scheme. */
+const DRUXT_CORE = ['druxt', '@druxt/core']
+
 async function declared(dir: string): Promise<Record<string, string>> {
   const manifest = await readJsonObject(join(dir, 'package.json'))
   return {
@@ -37,6 +40,27 @@ async function installedManifest(dir: string, name: string) {
   }
 }
 
+/** The version of a package installed for the part, or null. */
+async function installedVersion(
+  dir: string,
+  name: string
+): Promise<string | null> {
+  const manifest = await installedManifest(dir, name)
+  return typeof manifest?.version === 'string' ? manifest.version : null
+}
+
+async function packageVersion(
+  dir: string,
+  name: string
+): Promise<PackageVersion | undefined> {
+  const ranges = await declared(dir)
+  // Own keys only, so a name such as `constructor` is not read off the prototype.
+  const range = Object.hasOwn(ranges, name) ? (ranges[name] ?? null) : null
+  const installed = await installedVersion(dir, name)
+  if (range === null && installed === null) return undefined
+  return { name, range, installed }
+}
+
 export const nuxtAdapter: KindAdapter = {
   kind: 'nuxt',
   role: 'frontend',
@@ -56,16 +80,27 @@ export const nuxtAdapter: KindAdapter = {
 
     const versions: PackageVersion[] = []
     for (const name of names) {
-      const installed = await installedManifest(dir, name)
       versions.push({
         name,
         range: ranges[name] ?? null,
-        installed:
-          typeof installed?.version === 'string' ? installed.version : null,
+        installed: await installedVersion(dir, name),
       })
     }
     return versions
   },
+
+  async druxt(dir) {
+    const found: PackageVersion[] = []
+    for (const name of DRUXT_CORE) {
+      const version = await packageVersion(dir, name)
+      if (version) found.push(version)
+    }
+    // The package the part asks for, before one that is only installed, which
+    // may belong to another part or the root of the workspace.
+    return found.find(({ range }) => range !== null) ?? found[0]
+  },
+
+  package: packageVersion,
 
   addModule: addModuleNotAvailable,
 }
