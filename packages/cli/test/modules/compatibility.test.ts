@@ -29,6 +29,12 @@ describe('compatibility', () => {
     )
   })
 
+  test('counts a prerelease range asked for inside the range', () => {
+    expect(compatibility('>=0.25.0 <1', druxt('0.26.0-next.1', null))).toBe(
+      'compatible'
+    )
+  })
+
   test('compares the range asked for when nothing is installed', () => {
     expect(compatibility('^0.25.1', druxt('^0.25.0', null))).toBe('compatible')
     expect(compatibility('^0.25.1', druxt('^0.24.0', null))).toBe(

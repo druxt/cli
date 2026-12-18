@@ -28,8 +28,10 @@ export async function writeBackendUrl(
 
   const line = `${target.variable}=${url}`
   const assignment = new RegExp(`^${target.variable}=.*$`, 'm')
+  // A function, so `$&` or `$1` in the URL is written as it is, never read
+  // as a pattern of the replacement.
   const content = assignment.test(start)
-    ? start.replace(assignment, line)
+    ? start.replace(assignment, () => line)
     : `${start}${start === '' || start.endsWith('\n') ? '' : '\n'}${line}\n`
 
   await mkdir(dirname(file), { recursive: true })

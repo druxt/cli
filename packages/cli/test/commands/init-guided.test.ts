@@ -117,6 +117,16 @@ describe('a guided drx init', () => {
     expect(existsSync(join(cwd, 'guided', 'drupal', '.lando.yml'))).toBe(true)
   })
 
+  test('says a .env that was there stays, with the line to set', async () => {
+    writeTree(cwd, { 'guided/.env': 'BASE_URL=http://mine.example\n' })
+    const result = await guided(['--force'])
+    expect(result.code).toBe(0)
+    expect(result.stderr).toContain(
+      '  Keep     .env as it is: set BASE_URL=http://fixture.ddev.site in it yourself\n'
+    )
+    expect(result.stderr).not.toContain('Write    BASE_URL')
+  })
+
   test('starts with the wordmark', async () => {
     const result = await guided([])
     expect(result.stderr.startsWith(`\n${WORDMARK}\n`)).toBe(true)

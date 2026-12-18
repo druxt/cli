@@ -33,7 +33,9 @@ export function compatibility(
   if (druxt.range === null || semver.validRange(druxt.range) === null) {
     return 'unknown'
   }
-  return semver.intersects(druxt.range, moduleRange)
+  return semver.intersects(druxt.range, moduleRange, {
+    includePrerelease: true,
+  })
     ? 'compatible'
     : 'incompatible'
 }
