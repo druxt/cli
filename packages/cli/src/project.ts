@@ -82,6 +82,7 @@ function moduleRecord(raw: Raw): ModuleRecord {
           ? { package: module.package }
           : {}),
         enabled: module.enabled !== false,
+        ...(module.enabledBefore === true ? { enabledBefore: true } : {}),
         required: module.required !== false,
       })),
       patches: rawList(entry.patches).map((patch) => ({

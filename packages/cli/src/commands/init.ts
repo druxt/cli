@@ -379,10 +379,14 @@ function summary(plan: Plan, options: InitOptions, output: Output): string[] {
     }
     const where = entry.druxt.backendUrl
     if (engine.writeUrl && where) {
-      rows.push([
-        'Write',
-        `${where.variable}=${engine.writeUrl} to ${where.file}`,
-      ])
+      rows.push(
+        plan.held && existsSync(join(plan.target, where.file))
+          ? [
+              'Keep',
+              `${where.file} as it is: set ${where.variable}=${engine.writeUrl} in it yourself`,
+            ]
+          : ['Write', `${where.variable}=${engine.writeUrl} to ${where.file}`]
+      )
     }
   }
   rows.push(['Install', plan.install ? 'yes' : 'no'])
@@ -615,6 +619,12 @@ async function runInit(
     )
   }
 
+  // Looked at before the download, which fills the directory: a file of the
+  // user's own that the backend URL would be written to.
+  const urlFile = entry.druxt.backendUrl?.file
+  const urlFileHeld =
+    held && urlFile !== undefined && existsSync(join(target, urlFile))
+
   output.note(`Fetching the ${entry.name} starter from ${entry.tar}.`)
   try {
     await context.download(`starter:${entry.name}`, {
@@ -682,7 +692,13 @@ async function runInit(
   }
   if (engine?.writeUrl) {
     const where = entry.druxt.backendUrl
-    if (where) {
+    if (where && urlFileHeld) {
+      // --force is a yes to writing the starter's files, and the user's own
+      // settings are not one of them.
+      output.warn(
+        `${where.file} was in ${target} already, so it was left as it is. Set ${where.variable}=${engine.writeUrl} in it yourself.`
+      )
+    } else if (where) {
       await writeBackendUrl(target, where, engine.writeUrl)
       output.did(`Wrote ${where.variable}=${engine.writeUrl} to ${where.file}.`)
     } else if (engine.baseUrl) {

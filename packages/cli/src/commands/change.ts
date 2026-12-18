@@ -73,6 +73,11 @@ const ARGS = {
       type: 'boolean',
       description: 'Also undo what drx add did to the backend',
     },
+    force: {
+      type: 'boolean',
+      description:
+        'With --backend, go ahead when the module registry cannot be read',
+    },
   },
 } satisfies Record<Action, ArgsDef>
 
@@ -170,14 +175,20 @@ function changeCommand(
       } catch (error) {
         const unread = error instanceof DrxError && error.code === 'registry'
         if (action !== 'remove' || !unread) throw error
+        // The registry is what says another module of the project needs a
+        // backend module, and an uninstall cannot be taken back.
+        const blind =
+          'Without the module registry, drx remove cannot tell whether another module of the project needs what it takes out of the backend.'
+        if (flags.backend === true && flags.force !== true) {
+          throw new DrxError(
+            'refused',
+            `${error.message} ${blind} Run it again once the registry can be read, leave out --backend, or pass --force to go ahead all the same.`
+          )
+        }
         output.warn(
           `${error.message} drx remove goes by the record in ${CONFIG_FILE}.`
         )
-        if (flags.backend === true) {
-          output.warn(
-            'Without the module registry, drx remove cannot tell whether another module of the project needs what it takes out of the backend.'
-          )
-        }
+        if (flags.backend === true) output.warn(`${blind} --force was given.`)
       }
       const registry = loaded?.modules ?? []
       const options: ChangeOptions = {
@@ -328,9 +339,12 @@ function changeCommand(
         { ok: true, dryRun: false, modules: data() },
         [
           ...plans.map((plan) =>
-            // A removal with no step found everything in place before it.
+            // A removal with no step: what drx add did is undone already,
+            // it found everything in place, or what it did stays.
             action === 'remove' && !changesSomething(plan)
-              ? `Nothing to remove for ${plan.module.name}: drx add found it in place.`
+              ? plan.record
+                ? `Nothing was removed for ${plan.module.name}. What stays is on its record.`
+                : `Nothing to remove for ${plan.module.name}: nothing drx add did is left to undo.`
               : `${words.did} ${plan.module.name}.`
           ),
           ...(left.length > 0

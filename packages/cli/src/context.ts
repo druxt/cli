@@ -1,7 +1,7 @@
 import { downloadTemplate } from 'giget'
 import { findOnPath } from './commands-on-path.js'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { runTool, type RunTool } from './exec.js'
 import { installDependencies } from './install.js'
 import { DEFAULT_MODULE_REGISTRY } from './modules/registry.js'
@@ -91,6 +91,11 @@ export interface CliContext {
   /** The file a command name resolves to on PATH, or undefined. */
   findCommand: (name: string) => string | undefined
   /**
+   * Calls `handler` on the first interrupt (Ctrl-C) instead of exiting, and
+   * returns what stops listening. A second interrupt exits as usual.
+   */
+  onInterrupt?: (handler: () => void) => () => void
+  /**
    * Set by a binary that runs one command under a name of its own, so the
    * usage of that command is headed by the name the user typed.
    */
@@ -104,7 +109,10 @@ export function cacheDirectory(
   env: Record<string, string | undefined>
 ): string {
   if (env.DRX_CACHE_DIR) return env.DRX_CACHE_DIR
-  const base = env.XDG_CACHE_HOME ?? join(env.HOME ?? homedir(), '.cache')
+  // The XDG specification says an empty or relative value is ignored.
+  const xdg = env.XDG_CACHE_HOME
+  const base =
+    xdg && isAbsolute(xdg) ? xdg : join(env.HOME ?? homedir(), '.cache')
   return join(base, 'drx')
 }
 
@@ -129,5 +137,9 @@ export function defaultContext(): CliContext {
     install: (dir) => installDependencies(dir),
     exec: runTool,
     findCommand: (name) => findOnPath(name),
+    onInterrupt: (handler) => {
+      process.once('SIGINT', handler)
+      return () => process.off('SIGINT', handler)
+    },
   }
 }

@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
@@ -234,6 +241,9 @@ function tools(
         Object.entries(require).sort(([a], [b]) => a.localeCompare(b))
       )
       writeFileSync(file, JSON.stringify(manifest, null, 4) + '\n')
+      // Of what Composer installs, only the patches plugin is looked at.
+      const plugin = composer.some((named) => named.startsWith(PLUGIN))
+      if (plugin) installPlugin(cwd, composer[0] === 'require')
     }
     // The patches plugin locks what the manifest lists, in a file of its own.
     if (composer[0] === 'patches-relock') {
@@ -274,6 +284,22 @@ function tools(
     return { code: 0, output: '' } satisfies ToolResult
   }
   return { calls, asked, exec, enabled }
+}
+
+/** Puts the patches plugin in the packages a site has installed, or takes it out. */
+function installPlugin(dir: string, there: boolean) {
+  const file = join(dir, 'vendor/composer/installed.json')
+  const installed = existsSync(file)
+    ? JSON.parse(readFileSync(file, 'utf8'))
+    : { packages: [] }
+  const others = installed.packages.filter(
+    (entry: { name: string }) => entry.name !== PLUGIN
+  )
+  installed.packages = there
+    ? [...others, { name: PLUGIN, version: '2.0.0' }]
+    : others
+  if (installed.packages.length === 0) rmSync(file, { force: true })
+  else writeTree(dir, { 'vendor/composer/installed.json': installed })
 }
 
 /** Answers what the backend is asked, and fails on anything that changes it. */
@@ -1053,6 +1079,7 @@ describe('what drx add records', () => {
                 name: 'decoupled_router',
                 package: 'drupal/decoupled_router',
                 enabled: false,
+                enabledBefore: true,
                 required: true,
               },
             ],
@@ -1187,7 +1214,7 @@ describe('drx remove of what the site already had', () => {
       'druxt-auth was in package.json before drx add, so it stays.'
     )
     expect(result.stdout).toBe(
-      'Nothing to remove for auth: drx add found it in place.\n'
+      'Nothing to remove for auth: nothing drx add did is left to undo.\n'
     )
     expect(config(root).modules).toBeUndefined()
     const after = snapshot(root)
@@ -1218,6 +1245,21 @@ describe('drx remove of what the site already had', () => {
     expect(result.stderr).toContain(
       'Cannot remove blocks: druxt-blocks is not in this project.'
     )
+  })
+})
+
+describe('drx remove with nothing to take out', () => {
+  test('says what stays on the record when the backend is left alone', async () => {
+    const root = project()
+    depend(root, 'druxt-auth')
+    const { exec } = tools(root)
+    expect((await drx(['add', 'auth'], root, { exec })).code).toBe(0)
+    const result = await drx(['remove', 'auth'], root, { exec })
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain(
+      'Nothing was removed for auth. What stays is on its record.'
+    )
+    expect(config(root).modules[0].backend).toHaveLength(1)
   })
 })
 
@@ -1599,6 +1641,9 @@ const withPlugin = () =>
       // The plugin keeps a lock file from the day it is installed.
       'drupal/patches.lock.json':
         JSON.stringify({ patches: [] }, null, 4) + '\n',
+      'drupal/vendor/composer/installed.json': {
+        packages: [{ name: PLUGIN, version: '2.0.0' }],
+      },
     }
   )
 
@@ -1959,6 +2004,68 @@ describe('drx add when a tool fails part way', () => {
     expect(files(root)).toEqual(before)
   })
 
+  test('a remove after the failure keeps the requirement while the backend cannot say, and gives the reason', async () => {
+    const root = withPlugin()
+    const before = files(root)
+    await drx(['add', 'breadcrumb'], root, { exec: tools(root, FAILS).exec })
+
+    const offline = tools(root, undefined, { unreadable: true })
+    const kept = await drx(['remove', 'breadcrumb', '--backend'], root, {
+      exec: offline.exec,
+    })
+    expect(kept.code, kept.stderr).toBe(0)
+    expect(kept.stderr).not.toContain('was enabled before drx add')
+    expect(kept.stdout).toContain(
+      'drx add required drupal/decoupled_router and did not enable decoupled_router, and drupal/decoupled_router stays required: the backend could not say whether decoupled_router is enabled.'
+    )
+    expect(config(root).modules[0].backend[0].modules).toEqual([
+      {
+        name: 'decoupled_router',
+        package: 'drupal/decoupled_router',
+        enabled: false,
+        required: true,
+      },
+    ])
+
+    // Once the backend answers, a second run takes out the rest.
+    const { exec } = tools(root)
+    const result = await drx(['remove', 'breadcrumb', '--backend'], root, {
+      exec,
+    })
+    expect(result.code, result.stderr).toBe(0)
+    expect(config(root).modules).toBeUndefined()
+    expect(files(root)).toEqual(before)
+  })
+
+  test('a remove that stopped at the relock can be run again, and leaves no patch locked', async () => {
+    const root = withPlugin()
+    const before = files(root)
+    expect(
+      (await drx(['add', 'breadcrumb'], root, { exec: tools(root).exec })).code
+    ).toBe(0)
+
+    const failed = await drx(['remove', 'breadcrumb', '--backend'], root, {
+      exec: tools(root, { on: 'patches-relock', output: 'HTTP 500' }).exec,
+    })
+    expect(failed.code).toBe(1)
+    // The patch is out of composer.json and still locked.
+    expect(json(root, 'drupal/composer.json').extra).toBeUndefined()
+    expect(read(root, 'drupal/patches.lock.json')).toContain(PATCH.url)
+
+    const { calls, exec } = tools(root)
+    const again = await drx(['remove', 'breadcrumb', '--backend'], root, {
+      exec,
+    })
+    expect(again.code, again.stderr).toBe(0)
+    expect(again.stderr).toContain(
+      'The patch "Fix the redirect loop" is out of composer.json and still in patches.lock.json, so the patches are locked again.'
+    )
+    expect(calls).toContain('drupal$ ddev composer patches-relock')
+    expect(again.stdout).toBe('Removed breadcrumb.\n')
+    expect(config(root).modules).toBeUndefined()
+    expect(files(root)).toEqual(before)
+  })
+
   test('a failure, a second run and a remove end where the project started', async () => {
     const root = withPlugin()
     const before = files(root)
@@ -2060,6 +2167,9 @@ describe("drx add and a site's own patch of the same name", () => {
             null,
             4
           ) + '\n',
+        'drupal/vendor/composer/installed.json': {
+          packages: [{ name: PLUGIN, version: '2.0.0' }],
+        },
       }
     )
 
@@ -2142,12 +2252,34 @@ describe('drx add and the version of the patches plugin', () => {
     expect(snapshot(root)).toEqual(before)
   })
 
-  test('goes by what is installed, and not by what the site asks for', async () => {
-    const { 'drupal/composer.json': manifest } = installed('1.7.3')
+  test('refuses a patch on a site whose dependencies are not installed yet', async () => {
+    // A site made by drx init, before its setup has run.
+    const { 'drupal/composer.json': manifest } = installed('2.0.0')
     const root = project(
       { engine: 'ddev' },
       { 'drupal/composer.json': manifest }
     )
+    const before = snapshot(root)
+    const result = await drx(['add', 'breadcrumb', '--json'], root)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).error.code).toBe('refused')
+    expect(result.stderr).toContain(
+      'Cannot add breadcrumb: composer.json requires cweagans/composer-patches, and it is not installed in this part, so the patch "Fix the redirect loop" cannot be locked. Install the dependencies of the backend, then run this again, or pass --no-patches to add the module without the patch.'
+    )
+    expect(snapshot(root)).toEqual(before)
+  })
+
+  test('prints the lines for a backend that is not run from here', async () => {
+    const { 'drupal/composer.json': manifest } = installed('2.0.0')
+    const root = project({}, { 'drupal/composer.json': manifest })
+    const result = await drx(['add', 'breadcrumb', '--dry-run'], root)
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stdout).toContain('composer patches-relock')
+  })
+
+  test('goes by what is installed, and not by what the site asks for', async () => {
+    // composer.json asks for version 1, and version 2 is installed.
+    const root = project({ engine: 'ddev' }, installed('2.0.0'))
     const result = await drx(['add', 'breadcrumb'], root, {
       exec: tools(root).exec,
     })
@@ -2212,22 +2344,59 @@ describe('drx remove with a registry that does not have the module', () => {
     }
   )
 
-  test('works when the registry cannot be read and there is no copy of it', async () => {
+  test('refuses --backend when the registry cannot be read and there is no copy of it', async () => {
+    const { root, exec } = await added()
+    const recorded = config(root)
+    const kept = files(root)
+    const result = await drx(
+      ['remove', 'breadcrumb', '--backend', '--json'],
+      root,
+      {
+        exec,
+        defaultModuleRegistry: `${await closedPort()}/modules.json`,
+        cacheDir: tmp('drx-cache-'),
+      }
+    )
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).error.code).toBe('refused')
+    expect(result.stderr).toContain(
+      'Without the module registry, drx remove cannot tell whether another module of the project needs what it takes out of the backend. Run it again once the registry can be read, leave out --backend, or pass --force to go ahead all the same.'
+    )
+    expect(config(root)).toEqual(recorded)
+    expect(files(root)).toEqual(kept)
+  })
+
+  test('goes ahead with --backend --force when the registry cannot be read', async () => {
     const { root, before, exec } = await added()
-    const result = await drx(['remove', 'breadcrumb', '--backend'], root, {
-      exec,
-      defaultModuleRegistry: `${await closedPort()}/modules.json`,
-      cacheDir: tmp('drx-cache-'),
-    })
+    const result = await drx(
+      ['remove', 'breadcrumb', '--backend', '--force'],
+      root,
+      {
+        exec,
+        defaultModuleRegistry: `${await closedPort()}/modules.json`,
+        cacheDir: tmp('drx-cache-'),
+      }
+    )
     expect(result.code, result.stderr).toBe(0)
     expect(result.stderr).toContain(
       'drx remove goes by the record in drx.config.json.'
     )
     expect(result.stderr).toContain(
-      'Warning: Without the module registry, drx remove cannot tell whether another module of the project needs what it takes out of the backend.'
+      'Warning: Without the module registry, drx remove cannot tell whether another module of the project needs what it takes out of the backend. --force was given.'
     )
     expect(config(root).modules).toBeUndefined()
     expect(files(root)).toEqual(before)
+  })
+
+  test('goes ahead without --backend when the registry cannot be read', async () => {
+    const { root, exec } = await added()
+    const result = await drx(['remove', 'breadcrumb'], root, {
+      exec,
+      defaultModuleRegistry: `${await closedPort()}/modules.json`,
+      cacheDir: tmp('drx-cache-'),
+    })
+    expect(result.code, result.stderr).toBe(0)
+    expect(result.stderr).not.toContain('Without the module registry')
   })
 
   test('works when the registry is invalid', async () => {
@@ -2358,6 +2527,207 @@ describe('drx add when no part takes what the module needs', () => {
       exec: tools(root).exec,
     })
     expect(result.stdout).toBe('Added node-preview.\n')
+  })
+})
+
+describe('a run that cannot finish keeps the record of what it did', () => {
+  const asRoot = process.getuid?.() === 0
+
+  test.skipIf(asRoot)(
+    'a file that cannot be written fails the step, with no stack trace',
+    async () => {
+      const root = project()
+      chmodSync(join(root, 'nuxt/nuxt.config.js'), 0o444)
+      const result = await drx(['add', 'blocks'], root, {
+        exec: tools(root).exec,
+      })
+      chmodSync(join(root, 'nuxt/nuxt.config.js'), 0o644)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain(
+        "Error: Add 'druxt-blocks' to modules in nuxt.config.js failed in nuxt/."
+      )
+      expect(result.stderr).toContain('EACCES')
+      expect(result.stderr).not.toMatch(/^\s+at /m)
+      expect(config(root).modules).toEqual([
+        {
+          name: 'blocks',
+          package: 'druxt-blocks',
+          frontend: [{ path: 'nuxt', installed: true, listed: false }],
+          backend: [],
+        },
+      ])
+
+      // So a remove takes out the package the add installed.
+      const { calls, exec } = tools(root)
+      const removed = await drx(['remove', 'blocks'], root, { exec })
+      expect(removed.code, removed.stderr).toBe(0)
+      expect(calls).toEqual(['nuxt$ npm uninstall -- druxt-blocks'])
+      expect(config(root).modules).toBeUndefined()
+    }
+  )
+
+  test.skipIf(asRoot)(
+    'a record that cannot be written stops the run with a message',
+    async () => {
+      const root = project()
+      chmodSync(join(root, 'drx.config.json'), 0o444)
+      const { calls, exec } = tools(root)
+      const result = await drx(['add', 'blocks'], root, { exec })
+      chmodSync(join(root, 'drx.config.json'), 0o644)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain(
+        'Error: What was done could not be recorded in drx.config.json: EACCES'
+      )
+      expect(result.stderr).toContain(
+        'Done:\n  nuxt/: npm install -- druxt-blocks'
+      )
+      expect(result.stderr).not.toMatch(/^\s+at /m)
+      expect(calls).toEqual(['nuxt$ npm install -- druxt-blocks'])
+    }
+  )
+
+  test('a tool that throws fails the step like one that exits non-zero', async () => {
+    const root = project()
+    const { exec } = tools(root)
+    const result = await drx(['add', 'blocks'], root, {
+      exec: async (command, args, options) => {
+        if (args.includes('en')) throw new Error('spawn E2BIG')
+        return exec(command, args, options)
+      },
+    })
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      'Error: ddev drush en -y -- block failed in drupal/.\nspawn E2BIG'
+    )
+    expect(config(root).modules[0].frontend).toEqual([
+      { path: 'nuxt', installed: true, listed: true },
+    ])
+  })
+
+  test('the record of each step is written before the next is taken', async () => {
+    const root = withPlugin()
+    const { exec } = tools(root)
+    const seen: unknown[] = []
+    await drx(['add', 'breadcrumb'], root, {
+      exec: async (command, args, options) => {
+        if (args.includes('en') && !args.includes('--simulate')) {
+          seen.push(config(root).modules)
+        }
+        return exec(command, args, options)
+      },
+    })
+    // A run killed at the last step leaves this behind.
+    expect(seen).toEqual([
+      [
+        {
+          name: 'breadcrumb',
+          package: 'druxt-breadcrumb',
+          frontend: [{ path: 'nuxt', installed: true, listed: true }],
+          backend: [
+            {
+              path: 'drupal',
+              modules: [
+                {
+                  name: 'decoupled_router',
+                  package: 'drupal/decoupled_router',
+                  enabled: false,
+                  required: true,
+                },
+              ],
+              patches: [
+                {
+                  package: 'drupal/decoupled_router',
+                  description: PATCH.description,
+                  url: PATCH.url,
+                  module: 'decoupled_router',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    ])
+  })
+
+  /** A context whose interrupt is fired by a test, as Ctrl-C would be. */
+  const interruptible = () => {
+    let fire: (() => void) | undefined
+    let listening = false
+    const onInterrupt: CliContext['onInterrupt'] = (handler) => {
+      fire = handler
+      listening = true
+      return () => {
+        listening = false
+      }
+    }
+    return {
+      onInterrupt,
+      interrupt: () => fire?.(),
+      listening: () => listening,
+    }
+  }
+
+  test('Ctrl-C while a tool runs stops there and records what was done', async () => {
+    const root = withPlugin()
+    const { calls, exec } = tools(root)
+    const { onInterrupt, interrupt, listening } = interruptible()
+    const result = await drx(['add', 'breadcrumb', '--json'], root, {
+      onInterrupt,
+      exec: async (command, args, options) => {
+        if (args.includes('require')) {
+          // The tool gets the interrupt too, and stops.
+          interrupt()
+          return { code: 130, output: 'Interrupted.' }
+        }
+        return exec(command, args, options)
+      },
+    })
+    expect(result.code).toBe(1)
+    expect(listening()).toBe(false)
+    expect(result.stderr).toContain(
+      'Warning: Interrupted. Stopping after the step that is running, and recording what was done.'
+    )
+    expect(JSON.parse(result.stdout).error).toMatchObject({
+      code: 'cancelled',
+      message: expect.stringContaining(
+        'ddev composer require -- drupal/decoupled_router was interrupted.'
+      ),
+    })
+    expect(calls.at(-1)).toBe('drupal$ ddev composer patches-relock')
+    expect(config(root).modules[0]).toMatchObject({
+      frontend: [{ path: 'nuxt', installed: true, listed: true }],
+      backend: [{ modules: [], patches: [{ url: PATCH.url }] }],
+    })
+  })
+
+  test('Ctrl-C during a step that finishes stops before the next one', async () => {
+    const root = withPlugin()
+    const { calls, exec } = tools(root)
+    const { onInterrupt, interrupt } = interruptible()
+    const result = await drx(['add', 'breadcrumb'], root, {
+      onInterrupt,
+      exec: async (command, args, options) => {
+        if (args.includes('patches-relock')) interrupt()
+        return exec(command, args, options)
+      },
+    })
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      'Error: Interrupted before ddev composer require -- drupal/decoupled_router in drupal/.'
+    )
+    expect(calls.at(-1)).toBe('drupal$ ddev composer patches-relock')
+    expect(config(root).modules[0].backend[0].patches).toHaveLength(1)
+  })
+
+  test('stops listening for Ctrl-C once the run is done', async () => {
+    const root = project()
+    const { onInterrupt, listening } = interruptible()
+    const result = await drx(['add', 'blocks'], root, {
+      onInterrupt,
+      exec: tools(root).exec,
+    })
+    expect(result.code, result.stderr).toBe(0)
+    expect(listening()).toBe(false)
   })
 })
 

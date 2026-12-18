@@ -173,8 +173,14 @@ export interface BackendRecord {
     name: string
     /** The package that provides it. A module of core has none. */
     package?: string
-    /** True when the add enabled it, false when it was enabled already. */
+    /** True when the add enabled it. */
     enabled: boolean
+    /**
+     * True when the add found it enabled already. Absent when the add
+     * enabled it, did not get to, or could not tell, and in a record from
+     * before this was kept.
+     */
+    enabledBefore?: boolean
     /** True when the add put its requirement in the manifest. */
     required: boolean
   }[]

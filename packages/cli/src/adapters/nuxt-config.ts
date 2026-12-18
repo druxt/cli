@@ -37,6 +37,28 @@ function names(source: string): (string | undefined)[] | undefined {
 const SPACE = /[ \t]/
 
 /**
+ * The index of the first character at or after `from` that is not white
+ * space or a comment. A comment that does not end is left where it starts.
+ */
+function skipGap(source: string, from: number): number {
+  let at = from
+  for (;;) {
+    while (/\s/.test(source[at] ?? '')) at += 1
+    if (source.startsWith('//', at)) {
+      const end = source.indexOf('\n', at)
+      if (end === -1) return source.length
+      at = end + 1
+    } else if (source.startsWith('/*', at)) {
+      const end = source.indexOf('*/', at + 2)
+      if (end === -1) return at
+      at = end + 2
+    } else {
+      return at
+    }
+  }
+}
+
+/**
  * The source with one element of an array taken out, along with its comma
  * and the line it had to itself. Undefined when the parser gave no positions.
  */
@@ -52,8 +74,8 @@ function withoutElement(
     return undefined
   }
   let { start, end } = element
-  let after = end
-  while (/\s/.test(source[after] ?? '')) after += 1
+  // A comment between the element and its comma goes with the element.
+  const after = skipGap(source, end)
 
   if (source[after] !== ',') {
     // The last element: the comma before it goes, when there is one.
@@ -81,6 +103,36 @@ function withoutElement(
   }
   // Written on one line with its neighbours.
   return source.slice(0, start) + source.slice(lineEnd)
+}
+
+/**
+ * The source with every element of the modules list that names a module cut
+ * out of the text, one at a time. Undefined when a cut does not leave the
+ * list one element shorter with one copy fewer, which is checked by parsing
+ * it again.
+ */
+function withoutEvery(source: string, name: string): string | undefined {
+  let current = source
+  for (;;) {
+    const list = getDefaultExportOptions(parseModule(current))?.[KEY]
+    const before = names(current)
+    if (list?.$type !== 'array' || !before) return undefined
+    const index = before.indexOf(name)
+    if (index === -1) return current
+    const cut = withoutElement(current, list.$ast, index)
+    const after = cut === undefined ? undefined : names(cut)
+    const copies = (all: (string | undefined)[]) =>
+      all.filter((each) => each === name).length
+    if (
+      cut === undefined ||
+      !after ||
+      after.length !== before.length - 1 ||
+      copies(after) !== copies(before) - 1
+    ) {
+      return undefined
+    }
+    current = cut
+  }
 }
 
 /**
@@ -116,11 +168,13 @@ export function editModules(
         if (index === -1) return { kind: 'unchanged' }
         // The printer rewrites a whole array it has taken an entry out of.
         // Cutting the entry out of the text leaves the rest as written.
-        const cut = withoutElement(source, list.$ast, index)
-        if (cut !== undefined && names(cut)?.includes(name) === false) {
-          return { kind: 'changed', content: cut }
+        const cut = withoutEvery(source, name)
+        if (cut !== undefined) return { kind: 'changed', content: cut }
+        // Every copy goes, from the last, so the indexes hold.
+        const entries = [...list]
+        for (let at = entries.length - 1; at >= 0; at -= 1) {
+          if (entryName(entries[at]) === name) list.splice(at, 1)
         }
-        list.splice(index, 1)
       }
     }
 

@@ -24,11 +24,16 @@ function isRunnable(file: string, windows: boolean): boolean {
 
 /** A name as Windows would try it: as it is, or with each extension. */
 function spellings(name: string, env: Env, windows: boolean): string[] {
-  if (!windows || extname(name) !== '') return [name]
+  if (!windows) return [name]
+  const extensions = (env.PATHEXT || DEFAULT_PATHEXT).split(';').filter(Boolean)
+  const extension = extname(name).toUpperCase()
+  // `python3.12` has a dot but no extension of a program, so it is tried with
+  // each of them, as `git.exe` is not.
+  if (extensions.some((candidate) => candidate.toUpperCase() === extension)) {
+    return [name]
+  }
   return (
-    (env.PATHEXT || DEFAULT_PATHEXT)
-      .split(';')
-      .filter(Boolean)
+    extensions
       // The file system ignores case there. Trying the lower-case spelling
       // first gives the same answer on one that does not.
       .flatMap((extension) => [extension.toLowerCase(), extension])
@@ -41,7 +46,7 @@ function spellings(name: string, env: Env, windows: boolean): string[] {
  * directories itself and runs nothing, so no shell is involved.
  *
  * On Windows the variable may be spelled `Path`, the separator is `;`, and a
- * name with no extension is tried with each extension in PATHEXT.
+ * name without one of the extensions in PATHEXT is tried with each of them.
  */
 export function findOnPath(
   name: string,

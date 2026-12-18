@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, test } from 'vitest'
 import { adapterFor } from '../../src/adapters/index.js'
 import type { ModuleChange } from '../../src/adapters/adapter.js'
+import { editModules } from '../../src/adapters/nuxt-config.js'
 import { cleanTmp, tmp, writeTree } from '../helpers/tmp.js'
 
 afterEach(cleanTmp)
@@ -452,5 +453,71 @@ describe('a package the part already has', () => {
     expect(change.manual).toEqual([
       "The record does not say whether drx add installed druxt-auth, so it was left. To take it out: npm uninstall druxt-auth, and remove 'druxt-auth' from modules in nuxt.config.js.",
     ])
+  })
+})
+
+describe('taking a module out of the modules list', () => {
+  test('takes out every copy of a module listed twice', () => {
+    const source = [
+      'export default {',
+      '  modules: [',
+      "    'druxt-blocks',",
+      "    'druxt-site',",
+      "    ['druxt-blocks', { query: {} }],",
+      '  ],',
+      '}',
+      '',
+    ].join('\n')
+    expect(editModules(source, 'druxt-blocks', 'remove')).toEqual({
+      kind: 'changed',
+      content: [
+        'export default {',
+        '  modules: [',
+        "    'druxt-site',",
+        '  ],',
+        '}',
+        '',
+      ].join('\n'),
+    })
+  })
+
+  test('takes out a comment between an element and its comma with it, and keeps the others', () => {
+    const source = [
+      'export default {',
+      '  modules: [',
+      '    // Druxt',
+      "    'druxt-blocks' /* blocks */,",
+      "    'druxt-site', // the site",
+      '  ],',
+      '}',
+      '',
+    ].join('\n')
+    expect(editModules(source, 'druxt-blocks', 'remove')).toEqual({
+      kind: 'changed',
+      content: [
+        'export default {',
+        '  modules: [',
+        '    // Druxt',
+        "    'druxt-site', // the site",
+        '  ],',
+        '}',
+        '',
+      ].join('\n'),
+    })
+  })
+
+  test('takes out the first element on one line, with a line comment before its comma', () => {
+    const source = [
+      'export default {',
+      "  modules: ['druxt-blocks' // blocks",
+      "    , 'druxt-site'],",
+      '}',
+      '',
+    ].join('\n')
+    const edit = editModules(source, 'druxt-blocks', 'remove')
+    expect(edit.kind).toBe('changed')
+    const content = (edit as { content: string }).content
+    expect(content).not.toContain('druxt-blocks')
+    expect(content).toContain("'druxt-site'")
   })
 })

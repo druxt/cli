@@ -16,6 +16,7 @@ import type { RunTool } from '../exec.js'
 import type { Output } from '../output.js'
 import type { Part } from '../parts.js'
 import {
+  CONFIG_FILE,
   loadProjectConfig,
   writeProjectConfig,
   type ModuleRecord,
@@ -103,8 +104,12 @@ export interface ModulePlan {
    * called once they have all run, and when one of them fails. A plan is
    * made before anything is changed, and a part may do more than it was
    * asked to, or less.
+   *
+   * With `ask` false the parts are not asked: the record is what the steps
+   * taken say they did. It is written so after each step, and holds if the
+   * run is stopped before it can ask.
    */
-  settle?: () => Promise<void>
+  settle?: (ask?: boolean) => Promise<void>
 }
 
 /**
@@ -193,6 +198,7 @@ function mergeBackend(a: BackendRecord, b: BackendRecord): BackendRecord {
     }
     same.enabled ||= module.enabled
     same.required ||= module.required
+    if (module.enabledBefore) same.enabledBefore = true
     if (module.package) same.package = module.package
   }
   const key = (patch: BackendRecord['patches'][number]) =>
@@ -514,7 +520,7 @@ export async function planAdd(
   // what it does, so the record is as true of a run that stopped part way
   // as of one that finished.
   const taken = (part: PartPlan) => part.steps.filter((step) => step.done)
-  plan.settle = async () => {
+  plan.settle = async (ask = true) => {
     const now: ModuleRecord = {
       name: module.name,
       package: npm,
@@ -534,7 +540,7 @@ export async function planAdd(
       for (const step of taken(part)) {
         if (step.record) done = mergeBackend(done, step.record)
       }
-      if (part.settle) done = await part.settle(done)
+      if (ask && part.settle) done = await part.settle(done)
       if (hasAny(done)) now.backend.push({ path, ...done })
     }
     plan.record = before ? mergeRecords(before, now) : now
@@ -843,16 +849,43 @@ export async function carryOut(
   const list = (title: string, labels: string[]) =>
     labels.length > 0 ? [title, ...labels.map((label) => `  ${label}`)] : []
 
+  // Ctrl-C stops the run after the step it is in, and a tool it is
+  // running gets the interrupt too. The record of the steps taken is
+  // written either way.
+  let interrupted = false
+  const stopListening = context.onInterrupt?.(() => {
+    interrupted = true
+    output.warn(
+      'Interrupted. Stopping after the step that is running, and recording what was done. Press Ctrl-C again to stop at once.'
+    )
+  })
+
+  /** Writes what the steps taken did, and says so when it cannot. */
+  const record = async (
+    ask: boolean,
+    handOver = false
+  ): Promise<string | undefined> => {
+    try {
+      await plan.settle?.(ask)
+      await writeRecord(plan, project, handOver)
+      return undefined
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return `What was done could not be recorded in ${CONFIG_FILE}: ${reason}`
+    }
+  }
+
   const fail = async (
     at: (typeof steps)[number],
     headline: string,
     exitCode: number,
-    shown: string
+    shown: string,
+    code: 'step-failed' | 'cancelled' = 'step-failed'
   ): Promise<never> => {
     const taken = steps.filter(({ step }) => step.done)
+    let unrecorded: string | undefined
     if (plan.action === 'add' && taken.length > 0) {
-      await plan.settle?.()
-      await writeRecord(plan, project, false)
+      unrecorded = await record(true)
     }
     const finished = [...around.done, ...taken.map(({ label }) => label)]
     const pending = [
@@ -860,12 +893,13 @@ export async function carryOut(
       ...around.pending,
     ]
     throw new DrxError(
-      'step-failed',
+      code,
       [
         headline,
         shown,
         ...list('Done:', finished),
         ...list('Not done:', pending),
+        ...(unrecorded && unrecorded !== headline ? [unrecorded] : []),
       ]
         .filter((line) => line !== '')
         .join('\n'),
@@ -882,49 +916,88 @@ export async function carryOut(
     )
   }
 
-  for (const at of steps) {
-    const { step, path, label } = at
-    if (step.type === 'edit') {
-      let source: string
-      let content: string
-      try {
-        source = await readFile(step.file, 'utf8')
-        content = step.change(source)
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        await fail(at, `${step.display} failed in ${path}/.`, 1, reason)
-        return
+  /** Takes one step. A failure is returned, and never thrown. */
+  const take = async (
+    step: PlannedStep,
+    path: string
+  ): Promise<{ headline: string; code: number; shown: string } | undefined> => {
+    try {
+      if (step.type === 'edit') {
+        const source = await readFile(step.file, 'utf8')
+        const content = step.change(source)
+        if (content !== source) await writeFile(step.file, content)
+      } else if (step.type === 'remove') {
+        // A file that is not there, or is no longer what was to go, stays
+        // out of it: the step is done either way.
+        let source: string | undefined
+        try {
+          source = await readFile(step.file, 'utf8')
+        } catch {
+          source = undefined
+        }
+        if (source !== undefined && step.when(source)) await rm(step.file)
+      } else {
+        const result = await context.exec(step.command, step.args, {
+          cwd: step.cwd,
+        })
+        if (result.code !== 0) {
+          const how = interrupted
+            ? 'was interrupted'
+            : `failed in ${path}/ with exit code ${result.code}`
+          return {
+            headline: `${step.display} ${how}.`,
+            code: result.code,
+            shown: result.output.trimEnd(),
+          }
+        }
       }
-      if (content !== source) await writeFile(step.file, content)
-      output.did(label)
-    } else if (step.type === 'remove') {
-      // A file that is not there, or is no longer what was to go, stays out
-      // of it: the step is done either way.
-      let source: string | undefined
-      try {
-        source = await readFile(step.file, 'utf8')
-      } catch {
-        source = undefined
-      }
-      if (source !== undefined && step.when(source)) await rm(step.file)
-      output.did(label)
-    } else {
-      output.note(label)
-      const result = await context.exec(step.command, step.args, {
-        cwd: step.cwd,
-      })
-      if (result.code !== 0) {
-        await fail(
-          at,
-          `${step.display} failed in ${path}/ with exit code ${result.code}.`,
-          result.code,
-          result.output.trimEnd()
-        )
+      return undefined
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return {
+        headline: `${step.display} failed in ${path}/.`,
+        code: 1,
+        shown: reason,
       }
     }
-    step.done = true
   }
 
-  await plan.settle?.()
-  await writeRecord(plan, project, true)
+  try {
+    for (const at of steps) {
+      const { step, path, label } = at
+      if (interrupted) {
+        await fail(
+          at,
+          `Interrupted before ${step.display} in ${path}/.`,
+          130,
+          '',
+          'cancelled'
+        )
+      }
+      if (step.type === 'run') output.note(label)
+      const failure = await take(step, path)
+      if (failure) {
+        await fail(
+          at,
+          failure.headline,
+          failure.code,
+          failure.shown,
+          interrupted ? 'cancelled' : 'step-failed'
+        )
+      }
+      step.done = true
+      if (step.type !== 'run') output.did(label)
+      // An add records each step as it is taken, so a run that is killed
+      // still leaves the record of what it did.
+      if (plan.action === 'add') {
+        const unrecorded = await record(false)
+        if (unrecorded) await fail(at, unrecorded, 1, '')
+      }
+    }
+
+    const unrecorded = await record(true, true)
+    if (unrecorded) throw new DrxError('config', unrecorded)
+  } finally {
+    stopListening?.()
+  }
 }

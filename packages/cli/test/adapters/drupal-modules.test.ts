@@ -82,9 +82,23 @@ function site(
         null,
         4
       ) + '\n',
+    // A site that requires the patches plugin has it installed, unless the
+    // test says what is installed.
+    ...(isPluginRequired(composer)
+      ? {
+          'vendor/composer/installed.json': {
+            packages: [{ name: PLUGIN, version: '2.0.0' }],
+          },
+        }
+      : {}),
     ...files,
   })
   return dir
+}
+
+function isPluginRequired(composer: Record<string, unknown>): boolean {
+  const require = composer.require
+  return typeof require === 'object' && require !== null && PLUGIN in require
 }
 
 /** The site each change was planned for, to make an edit's content from. */
@@ -234,6 +248,7 @@ describe('adding the backend modules a Druxt module needs', () => {
         name: 'decoupled_router',
         package: 'drupal/decoupled_router',
         enabled: false,
+        enabledBefore: true,
         required: true,
       },
     ])
@@ -593,6 +608,7 @@ describe('the patches a backend module needs', () => {
       'vendor/composer/installed.json': {
         packages: [
           { name: 'drupal/decoupled_router', version: '2.0.7', ...extra },
+          { name: PLUGIN, version: '2.0.0' },
         ],
       },
     })
@@ -910,11 +926,18 @@ describe('taking backend modules out again', () => {
           name: 'jsonapi_views',
           package: 'drupal/jsonapi_views',
           enabled: false,
+          enabledBefore: true,
           required: true,
         },
       ],
       patches: [],
     }
+    /** drx add required it, and stopped before it enabled it. */
+    const unfinished: BackendRecord = {
+      ...only,
+      modules: [{ ...(only.modules[0] as BackendRecord['modules'][number]) }],
+    }
+    delete unfinished.modules[0]?.enabledBefore
     const installed = (requires: Record<string, string>) => ({
       'vendor/composer/installed.json': {
         packages: [
@@ -946,6 +969,34 @@ describe('taking backend modules out again', () => {
         'drupal/jsonapi_views stays required: jsonapi_views was enabled before drx add, and nothing else brings it in.',
       ])
       expect(change.record).toEqual(only)
+    })
+
+    test('says so when drx add did not enable it and the site has it enabled', async () => {
+      const { ask } = answering(['jsonapi_views'])
+      const change = await remove(site({}, installed({})), ask, unfinished)
+      expect(change.steps).toEqual([])
+      expect(change.notes).toEqual([])
+      expect(change.manual).toEqual([
+        'drx add required drupal/jsonapi_views and did not enable jsonapi_views, and drupal/jsonapi_views stays required: jsonapi_views is enabled, though drx add did not enable it. Its files go only once jsonapi_views is not enabled. Uninstall it with drush pm:uninstall jsonapi_views, then run this again.',
+      ])
+      expect(change.record).toEqual(unfinished)
+    })
+
+    test('says so when drx add did not enable it and the site cannot be asked', async () => {
+      const change = await remove(site({}, installed({})), silent, unfinished)
+      expect(change.steps).toEqual([])
+      expect(change.manual).toEqual([
+        'drx add required drupal/jsonapi_views and did not enable jsonapi_views, and drupal/jsonapi_views stays required: the backend could not say whether jsonapi_views is enabled. Its files go only once jsonapi_views is not enabled. Rebuild the caches of the backend with drush cr, with the backend running, then run this again.',
+      ])
+    })
+
+    test('says so when the two answers about it differ', async () => {
+      // Off in the list, and enabled for a simulated uninstall.
+      const { ask } = answering([], {}, {}, ['jsonapi_views'])
+      const change = await remove(site({}, installed({})), ask, unfinished)
+      expect(change.manual[0]).toContain(
+        'stays required: the backend gave two answers about whether jsonapi_views is enabled.'
+      )
     })
 
     test('goes once the module is no longer enabled', async () => {

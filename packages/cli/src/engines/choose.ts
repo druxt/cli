@@ -158,10 +158,18 @@ async function existingBackend(
         `--engine ${EXISTING_BACKEND} needs --base-url, the URL of the backend that exists already.`
       )
     }
-    baseUrl = await context.prompter.text({
-      message: 'What is the URL of the backend?',
-    })
-    assertBaseUrl(baseUrl)
+    // A mistyped answer is asked again, not taken as a failed command.
+    for (;;) {
+      baseUrl = (
+        await context.prompter.text({
+          message: 'What is the URL of the backend?',
+        })
+      ).trim()
+      if (isHttpUrl(baseUrl)) break
+      context.stderr.write(
+        `"${baseUrl}" is not an http or https URL, as in https://cms.example.com.\n`
+      )
+    }
   }
   return {
     name: EXISTING_BACKEND,

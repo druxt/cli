@@ -57,7 +57,9 @@ async function packageVersion(
   dir: string,
   name: string
 ): Promise<PackageVersion | undefined> {
-  const range = (await declared(dir))[name] ?? null
+  const ranges = await declared(dir)
+  // Own keys only, so a name such as `constructor` is not read off the prototype.
+  const range = Object.hasOwn(ranges, name) ? (ranges[name] ?? null) : null
   const installed = await installedVersion(dir, name)
   if (range === null && installed === null) return undefined
   return { name, range, installed }
@@ -332,11 +334,14 @@ export const nuxtAdapter: KindAdapter = {
   },
 
   async druxt(dir) {
+    const found: PackageVersion[] = []
     for (const name of DRUXT_CORE) {
-      const found = await packageVersion(dir, name)
-      if (found) return found
+      const version = await packageVersion(dir, name)
+      if (version) found.push(version)
     }
-    return undefined
+    // The package the part asks for, before one that is only installed, which
+    // may belong to another part or the root of the workspace.
+    return found.find(({ range }) => range !== null) ?? found[0]
   },
 
   package: packageVersion,

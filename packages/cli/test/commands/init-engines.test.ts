@@ -513,6 +513,35 @@ describe('drx init --engine --force, into a directory that holds files', () => {
     expect(result.stderr).toContain('Removed the files of the engines')
   })
 
+  test('leaves a .env that was there, and gives the line to set', async () => {
+    const env = 'OAUTH_CLIENT_ID=mine\nBASE_URL=http://mine.example\n'
+    writeTree(cwd, { 'site/.env': env })
+    const result = await init([
+      '--yes',
+      '--engine',
+      'none',
+      '--base-url',
+      'https://example.com',
+      '--force',
+    ])
+    expect(result.code).toBe(0)
+    expect(readFileSync(site('.env'), 'utf8')).toBe(env)
+    expect(result.stderr).toContain(
+      `Warning: .env was in ${site()} already, so it was left as it is. Set BASE_URL=https://example.com in it yourself.`
+    )
+    expect(result.stderr).not.toContain('Wrote BASE_URL')
+    expect(backend().baseUrl).toBe('https://example.com')
+  })
+
+  test('writes .env when the directory held files but no .env', async () => {
+    writeTree(cwd, { 'site/notes.txt': 'keep me' })
+    const result = await init(['--yes', '--engine', 'ddev', '--force'])
+    expect(result.code).toBe(0)
+    expect(readFileSync(site('.env'), 'utf8')).toContain(
+      'BASE_URL=http://fixture.ddev.site\n'
+    )
+  })
+
   test('says nothing with --keep-engines, which removes nothing anyway', async () => {
     writeTree(cwd, { 'site/notes.txt': 'keep me' })
     const result = await init([
@@ -740,17 +769,32 @@ describe('drx init at a terminal with engines', () => {
     expect(backend().baseUrl).toBe('https://cms.example.com')
   })
 
-  test('refuses an answer that is not a URL', async () => {
-    const { prompter } = answering({
+  test('asks again after an answer that is not a URL', async () => {
+    const urls = ['cms', 'ftp://cms.example.com', 'https://cms.example.com']
+    const { prompter, asked } = answering({
       ...base,
       'How should the backend run?': 'none',
-      'What is the URL of the backend?': 'cms',
+      'What is the URL of the backend?': '',
     })
+    const text = prompter.text
+    prompter.text = async (question) =>
+      question.message === 'What is the URL of the backend?'
+        ? (await text(question), urls.shift() as string)
+        : text(question)
     const result = await init([], { interactive: true, prompter })
-    expect(result.code).toBe(1)
+    expect(result.code).toBe(0)
+    expect(
+      asked.filter(
+        ({ message }) => message === 'What is the URL of the backend?'
+      )
+    ).toHaveLength(3)
     expect(result.stderr).toContain(
-      '--base-url must be an http or https URL: "cms".'
+      '"cms" is not an http or https URL, as in https://cms.example.com.'
     )
+    expect(result.stderr).toContain(
+      '"ftp://cms.example.com" is not an http or https URL'
+    )
+    expect(backend().baseUrl).toBe('https://cms.example.com')
   })
 
   test('asks nothing the flags answered', async () => {

@@ -433,6 +433,7 @@ export async function planBackendAdd(
         name: need.name,
         ...(from === 'package' ? { package: pkg } : {}),
         enabled: enables,
+        ...(wasEnabled ? { enabledBefore: true } : {}),
         required,
       })
     }
@@ -529,6 +530,14 @@ export async function planBackendAdd(
     if (major !== undefined && major < PATCHES_PLUGIN_MAJOR) {
       change.problems.push(
         `This site has ${PATCHES_PLUGIN} ${plugin}, and the patch "${first}" is written for version ${PATCHES_PLUGIN_MAJOR} of the plugin, which keeps patches in a lock file. Update the plugin to version ${PATCHES_PLUGIN_MAJOR}, or ${without}.`
+      )
+    }
+    // The plugin is judged by what is installed, not by composer.json: a
+    // site whose dependencies are not installed yet lists it and cannot run
+    // it. One this run requires is installed by that step.
+    if (ask && hasPlugin && !installed.has(PATCHES_PLUGIN)) {
+      change.problems.push(
+        `composer.json requires ${PATCHES_PLUGIN}, and it is not installed in this part, so the patch "${first}" cannot be locked. Install the dependencies of the backend, then run this again, or ${without}.`
       )
     }
     if (allowed === false) {
@@ -744,15 +753,29 @@ export async function planBackendRemove(
   const unowned = removing.filter(
     (module) => !module.enabled && !heldByAnother(module.package as string)
   )
-  for (const { name, package: pkg } of unowned) {
+  for (const { name, package: pkg, enabledBefore } of unowned) {
     const enabled = await enabledNow()
     // Off for the list and for a simulated uninstall, or it stays.
     const off = ask && enabled && !enabled.has(name)
     if (off && (await uninstallList(ask, name)) === 'absent') continue
     stays.add(name)
     packages.delete(pkg as string)
-    change.notes.push(
-      `${pkg} stays required: ${name} was enabled before drx add, and nothing else brings it in.`
+    // The record says whether the site had it enabled before. Otherwise
+    // drx add required it and did not enable it, and it stays only while
+    // the site may have it enabled now.
+    if (enabledBefore) {
+      change.notes.push(
+        `${pkg} stays required: ${name} was enabled before drx add, and nothing else brings it in.`
+      )
+      continue
+    }
+    const why = !enabled
+      ? `the backend could not say whether ${name} is enabled`
+      : enabled.has(name)
+        ? `${name} is enabled, though drx add did not enable it`
+        : `the backend gave two answers about whether ${name} is enabled`
+    change.manual.push(
+      `drx add required ${pkg} and did not enable ${name}, and ${pkg} stays required: ${why}. Its files go only once ${name} is not enabled. ${enabled?.has(name) ? `Uninstall it with drush pm:uninstall ${name}` : 'Rebuild the caches of the backend with drush cr, with the backend running'}, then run this again.`
     )
   }
   const kept = [...packages].filter(heldByAnother)
@@ -803,13 +826,28 @@ export async function planBackendRemove(
     patch.module ? !keeps(patch.module) : stays.size + required.length === 0
   )
   const unpatched = new Set<string>()
+  /**
+   * The packages with a patch that is out of the manifest and still in the
+   * lock file: a remove that stopped part way took it out of one and not
+   * the other.
+   */
+  const stale = new Set<string>()
   /** True when the manifest is left with no patch for the plugin to apply. */
   let noPatchLeft = false
   if (manifest) {
     const patches: Patches = structuredClone(manifest.patches)
+    const locked = await lockedPatches(dir)
     for (const patch of leaving) {
       const forPackage = patches[patch.package]
-      if (forPackage?.[patch.description] !== patch.url) continue
+      if (forPackage?.[patch.description] !== patch.url) {
+        if (locked.get(patch.package)?.includes(patch.url)) {
+          stale.add(patch.package)
+          change.notes.push(
+            `The patch "${patch.description}" is out of composer.json and still in ${LOCK_FILE}, so the patches are locked again.`
+          )
+        }
+        continue
+      }
       delete forPackage[patch.description]
       if (Object.keys(forPackage).length === 0) delete patches[patch.package]
       unpatched.add(patch.package)
@@ -852,10 +890,10 @@ export async function planBackendRemove(
   } else if (held.length > 0) {
     composer('update', '--lock')
   }
-  if (unpatched.size > 0) {
+  if (unpatched.size + stale.size > 0) {
     composer('patches-relock')
     // A package that stays installed still has the patch applied to it.
-    const still = [...unpatched].filter(
+    const still = [...new Set([...unpatched, ...stale])].filter(
       (pkg) => installed.has(pkg) && !free.includes(pkg)
     )
     if (still.length > 0) composer('reinstall', '--', ...still)

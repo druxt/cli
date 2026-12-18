@@ -149,6 +149,18 @@ describe('writeBackendUrl', () => {
     )
   })
 
+  test('writes a URL holding a replacement pattern as it is', async () => {
+    const root = tmp()
+    writeTree(root, {
+      '.env': 'OAUTH_CLIENT_ID=abc\nBASE_URL=http://127.0.0.1:8888\n',
+    })
+    const url = "https://example.com/x$&y$1$'$`$$z"
+    await writeBackendUrl(root, target, url)
+    expect(readFileSync(join(root, '.env'), 'utf8')).toBe(
+      `OAUTH_CLIENT_ID=abc\nBASE_URL=${url}\n`
+    )
+  })
+
   test('adds the variable when neither file has it', async () => {
     const root = tmp()
     writeTree(root, { '.env.example': 'OAUTH_CLIENT_ID=' })

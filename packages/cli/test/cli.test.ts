@@ -66,3 +66,22 @@ describe('drx', () => {
     })
   })
 })
+
+describe('the default context', () => {
+  test('hands the first Ctrl-C to a handler, and stops when asked', async () => {
+    const { defaultContext } = await import('../src/context.js')
+    const before = process.listenerCount('SIGINT')
+    let calls = 0
+    const stop = defaultContext().onInterrupt?.(() => (calls += 1))
+    expect(process.listenerCount('SIGINT')).toBe(before + 1)
+    // Emitting the event calls the listeners and sends no signal.
+    process.emit('SIGINT')
+    expect(calls).toBe(1)
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    stop?.()
+    const unused = defaultContext().onInterrupt?.(() => (calls += 1))
+    unused?.()
+    expect(process.listenerCount('SIGINT')).toBe(before)
+    expect(calls).toBe(1)
+  })
+})
