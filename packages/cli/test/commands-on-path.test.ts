@@ -79,6 +79,13 @@ describe('findOnPath on Windows', () => {
     )
   })
 
+  test('tries PATHEXT for a name with a dot that is not an extension', () => {
+    const dir = bin(['python3.12.exe'])
+    expect(findOnPath('python3.12', { PATH: dir }, 'win32')).toBe(
+      join(dir, 'python3.12.exe')
+    )
+  })
+
   test('does not match a file with no extension', () => {
     expect(findOnPath('php', { PATH: bin(['php']) }, 'win32')).toBeUndefined()
   })

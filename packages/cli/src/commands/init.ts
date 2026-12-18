@@ -341,6 +341,10 @@ async function runInit(
   const target = targetDirectory(context.cwd, dir, options.force)
   // Looked at before the download, which fills the directory.
   const held = existsSync(target) && readdirSync(target).length > 0
+  // A file of the user's own that the backend URL would be written to.
+  const urlFile = entry.druxt.backendUrl?.file
+  const urlFileHeld =
+    held && urlFile !== undefined && existsSync(join(target, urlFile))
 
   const install =
     options.install ??
@@ -405,7 +409,13 @@ async function runInit(
   }
   if (engine?.writeUrl) {
     const where = entry.druxt.backendUrl
-    if (where) {
+    if (where && urlFileHeld) {
+      // --force is a yes to writing the starter's files, and the user's own
+      // settings are not one of them.
+      output.warn(
+        `${where.file} was in ${target} already, so it was left as it is. Set ${where.variable}=${engine.writeUrl} in it yourself.`
+      )
+    } else if (where) {
       await writeBackendUrl(target, where, engine.writeUrl)
       output.note(
         `Wrote ${where.variable}=${engine.writeUrl} to ${where.file}.`
