@@ -507,6 +507,14 @@ async function pickModule(
   const listed = loaded.modules
     .filter((module) => !module.archived)
     .sort((a, b) => a.name.localeCompare(b.name))
+  if (listed.length === 0) {
+    // A list with nothing in it could not be answered.
+    output.result(
+      { registry: registryReport(loaded), modules: [] },
+      'No modules to show.'
+    )
+    return
+  }
   const name = await context.prompter.search({
     message: 'Which module?',
     choices: listed.map((module) => ({
@@ -517,7 +525,15 @@ async function pickModule(
   })
   await showModule(findModule(listed, name), loaded, context, output)
   output.line()
-  output.line(`Repeat this with: ${repeatCommand(['module', 'info', name])}`)
+  const registry = valueOf(parsed, 'module-registry')
+  output.line(
+    `Repeat this with: ${repeatCommand([
+      'module',
+      'info',
+      name,
+      ...(registry ? ['--module-registry', registry] : []),
+    ])}`
+  )
 }
 
 /**
@@ -534,6 +550,29 @@ function notAvailable(name: string, description: string) {
       )
     },
   })
+}
+
+/**
+ * The command a `drx module` line names, read past the value of an option
+ * that takes one, so `--module-registry list` names a registry and no
+ * command.
+ */
+function subcommandOf(
+  rawArgs: string[],
+  subCommands: Record<string, unknown>
+): string | undefined {
+  for (let index = 0; index < rawArgs.length; index += 1) {
+    const argument = rawArgs[index] as string
+    if (argument === '--') return undefined
+    if (argument.startsWith('-')) {
+      const name = argument.replace(/^--?/, '')
+      const option = registryArgs[name as keyof typeof registryArgs]
+      if (option?.type === 'string') index += 1
+      continue
+    }
+    return argument in subCommands ? argument : undefined
+  }
+  return undefined
 }
 
 export function moduleCommand(context: CliContext) {
@@ -554,7 +593,7 @@ export function moduleCommand(context: CliContext) {
     subCommands,
     // citty runs this after a subcommand as well as in place of one.
     async run({ args: parsed, rawArgs }) {
-      if (rawArgs.some((argument) => argument in subCommands)) return
+      if (subcommandOf(rawArgs, subCommands)) return
       if (!context.interactive || parsed.json === true) {
         throw new DrxError(
           'usage',

@@ -127,6 +127,30 @@ describe('a guided drx init', () => {
     expect(result.stderr).not.toContain('Write    BASE_URL')
   })
 
+  test('repeats a directory that starts with a hyphen as a path', async () => {
+    const result = await guided([], {
+      ...ANSWERS,
+      'Where should the site be created?': '-site',
+    })
+    expect(result.code).toBe(0)
+    expect(result.stderr).toContain('Repeat this with: drx init ./-site ')
+  })
+
+  test('refuses a directory that filled while it asked', async () => {
+    const answers = {
+      ...ANSWERS,
+      get 'Create the site?'() {
+        writeTree(cwd, { 'guided/drupal/.ddev/my-notes.txt': 'mine\n' })
+        return true
+      },
+    }
+    const result = await guided([], answers)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('exists and is not empty')
+    expect(fetched()).toBe(false)
+    expect(existsSync(join(cwd, 'guided/drupal/.ddev/my-notes.txt'))).toBe(true)
+  })
+
   test('starts with the wordmark', async () => {
     const result = await guided([])
     expect(result.stderr.startsWith(`\n${WORDMARK}\n`)).toBe(true)

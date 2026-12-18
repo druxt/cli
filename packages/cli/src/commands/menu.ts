@@ -94,7 +94,12 @@ export async function runMenu(
       return repeatable(['info'])
     case 'search': {
       const text = await context.prompter.text({ message: 'Search for what?' })
-      return repeatable(['module', 'search', text])
+      // Text that starts with a hyphen is searched for, not read as an option.
+      return repeatable(
+        text.startsWith('-')
+          ? ['module', 'search', '--', text]
+          : ['module', 'search', text]
+      )
     }
     case 'add':
     case 'remove':

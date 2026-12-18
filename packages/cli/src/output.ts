@@ -56,7 +56,8 @@ export function createOutput(context: CliContext, json: boolean): Output {
   const { stdout, stderr, env } = context
   const out = presentationFor(stdout, env, json)
   const err = presentationFor(stderr, env, json)
-  const decorated = stderr.isTTY === true && !json
+  // Under CI the output is plain, in a terminal or not.
+  const decorated = stderr.isTTY === true && !json && !env.CI
   const write = (text: string) => stderr.write(`${text}\n`)
   const marked = (kind: Parameters<Presentation['mark']>[0], text: string) =>
     decorated ? `${err.mark(kind)} ${text}` : text

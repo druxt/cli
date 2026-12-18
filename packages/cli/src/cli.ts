@@ -197,6 +197,15 @@ function describe(error: unknown): { code: string; message: string } {
   }
 }
 
+/**
+ * The arguments before `--`. What follows it is positional however it is
+ * spelled, so no option, `--help` included, is read from there.
+ */
+function optionsPart(argv: string[]): string[] {
+  const end = argv.indexOf('--')
+  return end === -1 ? argv : argv.slice(0, end)
+}
+
 /** The flag that turns every prompt off. It goes before or after a command. */
 const NO_INTERACTIVE = '--no-interactive'
 
@@ -211,7 +220,7 @@ function questionsOff(context: CliContext, argv: string[]): string | undefined {
   const on = (value: string | undefined) =>
     value !== undefined && value !== '' && value !== '0' && value !== 'false'
   if (!context.interactive) return undefined
-  if (argv.includes(NO_INTERACTIVE)) return NO_INTERACTIVE
+  if (optionsPart(argv).includes(NO_INTERACTIVE)) return NO_INTERACTIVE
   if (on(context.env.DRX_NO_INTERACTIVE)) return 'DRX_NO_INTERACTIVE'
   if (on(context.env.CI)) return 'CI'
   return undefined
@@ -221,10 +230,11 @@ function questionsOff(context: CliContext, argv: string[]): string | undefined {
 async function execute(argv: string[], context: CliContext): Promise<number> {
   const main = mainCommand(context)
   const { stdout, stderr } = context
-  const json = argv.includes('--json')
+  const options = optionsPart(argv)
+  const json = options.includes('--json')
 
   try {
-    if (argv.includes('--help') || argv.includes('-h')) {
+    if (options.includes('--help') || options.includes('-h')) {
       stdout.write(
         `${plain(stdout, await usage(main, argv, context.startedAs))}\n`
       )
@@ -271,8 +281,12 @@ export async function runCli(
 ): Promise<number> {
   const context = { ...defaultContext(), ...overrides }
   const off = questionsOff(context, argv)
+  const options = optionsPart(argv)
   return execute(
-    argv.filter((argument) => argument !== NO_INTERACTIVE),
+    [
+      ...options.filter((argument) => argument !== NO_INTERACTIVE),
+      ...argv.slice(options.length),
+    ],
     {
       ...context,
       interactive: context.interactive && off === undefined,

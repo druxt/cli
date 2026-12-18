@@ -25,6 +25,8 @@ export async function packageManagerOf(
 
 /** How much of a failed install's output is repeated in the error. */
 const OUTPUT_LINES = 40
+/** At most this much of the output is kept while the install runs. */
+const OUTPUT_BYTES = 64 * 1024
 
 /**
  * Runs the install of the directory's package manager.
@@ -51,7 +53,10 @@ export async function installDependencies(
     let printed = ''
     for (const stream of [child.stdout, child.stderr]) {
       stream?.setEncoding('utf8')
-      stream?.on('data', (chunk: string) => (printed += chunk))
+      stream?.on('data', (chunk: string) => {
+        // Only the end is ever shown, so only the end is kept.
+        printed = (printed + chunk).slice(-OUTPUT_BYTES)
+      })
     }
     child.on('error', (error) =>
       reject(new Error(`${manager} install could not start: ${error.message}`))

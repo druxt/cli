@@ -65,6 +65,22 @@ describe.skipIf(process.platform === 'win32')('installDependencies', () => {
     )
   })
 
+  test('keeps only a bounded tail of what the manager printed', async () => {
+    const dir = tmp()
+    writeTree(dir, { 'package.json': {} })
+    const bin = tmp('drx-bin-')
+    writeTree(bin, {
+      npm: '#!/bin/sh\nhead -c 3000000 /dev/zero | tr "\\0" a\necho\necho last line\nexit 1\n',
+    })
+    chmodSync(join(bin, 'npm'), 0o755)
+    const error = await installDependencies(dir, {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+    }).catch((caught: Error) => caught)
+    expect((error as Error).message).toMatch(/last line$/)
+    expect((error as Error).message.length).toBeLessThan(70_000)
+  })
+
   test('fails when the install exits non-zero', async () => {
     const dir = tmp()
     writeTree(dir, { 'package.json': {} })

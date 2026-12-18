@@ -403,7 +403,10 @@ function repeatArguments(plan: Plan, options: InitOptions): string[] {
   const { engine } = plan
   return [
     'init',
-    plan.dir,
+    // A relative name that starts with a hyphen would be read as an option.
+    !isAbsolute(plan.dir) && plan.dir.startsWith('-')
+      ? `./${plan.dir}`
+      : plan.dir,
     '--starter',
     plan.entry.name,
     '--layout',
@@ -589,7 +592,13 @@ async function runInit(
     }
     throw error
   }
-  const { entry, layout, engine, target, held, install } = settled
+  const { entry, layout, engine, target, install } = settled
+  // The questions may have waited a while, and the directory may have filled
+  // in the meantime. Without --force that is refused as it is up front, and
+  // with it the files there are kept as anyone's are.
+  targetDirectory(context.cwd, target, options.force)
+  const held =
+    settled.held || (existsSync(target) && readdirSync(target).length > 0)
 
   const repository = enclosingRepository(target)
   if (repository) {

@@ -192,6 +192,19 @@ describe('bare drx in a terminal, inside a project', () => {
     )
   })
 
+  test('searches for text that looks like an option', async () => {
+    const result = await terminal(
+      [],
+      { [MENU]: 'search', 'Search for what?': '--help' },
+      { cwd: project() }
+    )
+    expect(result.code).toBe(0)
+    expect(result.stdout).not.toContain('USAGE')
+    expect(result.stderr).toContain(
+      'Repeat this with: drx module search -- --help'
+    )
+  })
+
   test('shows a module picked from a list', async () => {
     const result = await terminal(
       [],
@@ -250,6 +263,45 @@ describe('drx module with no subcommand', () => {
       'Repeat this with: drx module info auth'
     )
     expect(result.stderr.startsWith(`◆ druxt ${cliVersion()}\n`)).toBe(true)
+  })
+
+  test('says there is nothing to pick, and asks nothing, for an empty registry', async () => {
+    const empty = await serve({
+      '/modules.json': JSON.stringify({ schemaVersion: 1, modules: [] }),
+    })
+    const result = await terminal(
+      ['module'],
+      {},
+      {
+        defaultModuleRegistry: `${empty.url}/modules.json`,
+      }
+    )
+    await empty.close()
+    expect(result.code).toBe(0)
+    expect(result.asked).toEqual([])
+    expect(result.stdout).toContain('No modules')
+  })
+
+  test('repeats with the registry it was given', async () => {
+    const result = await terminal(
+      ['module', '--module-registry', `${modules.url}/modules.json`],
+      { 'Which module?': 'auth' },
+      { defaultModuleRegistry: 'http://127.0.0.1:9/unused.json' }
+    )
+    expect(result.code).toBe(0)
+    expect(result.stderr.trimEnd().split('\n').at(-1)).toBe(
+      `Repeat this with: drx module info auth --module-registry ${modules.url}/modules.json`
+    )
+  })
+
+  test('does not take a registry named like a command for that command', async () => {
+    const result = await terminal(
+      ['module', '--module-registry', 'list', '--json'],
+      {}
+    )
+    expect(result.code).toBe(1)
+    expect(result.asked).toEqual([])
+    expect(JSON.parse(result.stdout).error.code).toBe('usage')
   })
 
   test('with no terminal fails and asks nothing', async () => {
