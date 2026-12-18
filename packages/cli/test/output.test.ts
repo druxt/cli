@@ -7,7 +7,9 @@ function context(options: { tty: boolean; env?: Record<string, string> }) {
   let stdout = ''
   let stderr = ''
   const made = {
-    env: options.env ?? {},
+    // A terminal that draws Unicode, on Windows as elsewhere, unless a test
+    // says otherwise.
+    env: { TERM: 'xterm-256color', ...options.env },
     stdout: { write: (chunk: string) => (stdout += chunk), isTTY: options.tty },
     stderr: {
       write: (chunk: string) => (stderr += chunk),
@@ -28,6 +30,18 @@ describe('output without a terminal', () => {
     output.did('Removed a file.')
     output.warn('Careful.')
     expect(read().stderr).toBe('Reading.\nRemoved a file.\nWarning: Careful.\n')
+    expect(output.decorated).toBe(false)
+  })
+})
+
+describe('output under CI', () => {
+  test('is plain even in a terminal', () => {
+    const { made, read } = context({ tty: true, env: { CI: 'true' } })
+    const output = createOutput(made, false)
+    output.header()
+    output.note('Reading.')
+    output.warn('Careful.')
+    expect(read().stderr).toBe('Reading.\nWarning: Careful.\n')
     expect(output.decorated).toBe(false)
   })
 })

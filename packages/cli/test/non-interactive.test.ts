@@ -605,6 +605,18 @@ describe('--no-interactive', () => {
     }
   })
 
+  test('after -- is a directory, and leaves the questions on', async () => {
+    const cwd = tmp('drx-cwd-')
+    const result = await run(
+      ['init', '--yes', '--', '--no-interactive'],
+      { cwd, defaultRegistry: starters.url },
+      { columns: 100 }
+    )
+    expect(result.code).toBe(0)
+    expect(existsSync(join(cwd, '--no-interactive'))).toBe(true)
+    expect(existsSync(join(cwd, 'my-druxt-site'))).toBe(false)
+  })
+
   test.each(['0', 'false', ''])(
     'DRX_NO_INTERACTIVE=%j leaves a terminal interactive',
     async (value) => {

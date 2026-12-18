@@ -76,6 +76,21 @@ describe('terminalPrompter', () => {
     ).toBe('menu')
   })
 
+  test('search does not return nothing when what is typed matches no choice', async () => {
+    const { prompter, press } = terminal()
+    press(`zzz${ENTER}`)
+    setTimeout(() => press(`\u007F\u007F\u007Fmenu${ENTER}`), 60)
+    expect(
+      await prompter.search({
+        message: 'Which module?',
+        choices: [
+          { value: 'blocks', label: 'blocks' },
+          { value: 'menu', label: 'menu' },
+        ],
+      })
+    ).toBe('menu')
+  })
+
   test('select shows a choice that cannot be taken, and skips it', async () => {
     const { prompter, press, drawn } = terminal()
     press(`${DOWN}${ENTER}`)

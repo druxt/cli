@@ -65,6 +65,10 @@ export function terminalPrompter(
         maxItems: 10,
         input,
         output,
+        // Enter with nothing matching what was typed would otherwise answer
+        // with nothing.
+        validate: (value) =>
+          value === undefined ? 'Choose one of the listed values.' : undefined,
       })
       return answered<string>(value) as (typeof choices)[number]['value']
     },
