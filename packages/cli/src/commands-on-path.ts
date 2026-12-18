@@ -27,7 +27,7 @@ function isRunnable(file: string, windows: boolean): boolean {
  * directories itself and runs nothing, so no shell is involved.
  *
  * On Windows the variable may be spelled `Path`, the separator is `;`, and a
- * name with no extension is tried with each extension in PATHEXT.
+ * name without one of the extensions in PATHEXT is tried with each of them.
  */
 export function findOnPath(
   name: string,
@@ -43,10 +43,15 @@ export function findOnPath(
     .filter(Boolean)
 
   let names = [name]
-  if (windows && extname(name) === '') {
-    names = (env.PATHEXT || DEFAULT_PATHEXT)
-      .split(';')
-      .filter(Boolean)
+  const extensions = (env.PATHEXT || DEFAULT_PATHEXT).split(';').filter(Boolean)
+  const extension = extname(name).toUpperCase()
+  // `python3.12` has a dot but no extension of a program, so it is tried with
+  // each of them, as `git.exe` is not.
+  if (
+    windows &&
+    !extensions.some((candidate) => candidate.toUpperCase() === extension)
+  ) {
+    names = extensions
       // The file system ignores case there. Trying the lower-case spelling
       // first gives the same answer on one that does not.
       .flatMap((extension) => [extension.toLowerCase(), extension])

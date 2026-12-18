@@ -210,6 +210,20 @@ describe('the Druxt version of a part', () => {
     })
   })
 
+  test('is the package the part asks for, before one installed above it', async () => {
+    const root = tmp()
+    writeTree(root, {
+      'node_modules/druxt/package.json': { version: '0.25.2' },
+      'app/package.json': { dependencies: { '@druxt/core': '^2.0.0' } },
+      'app/node_modules/@druxt/core/package.json': { version: '2.0.1' },
+    })
+    expect(await nuxt.druxt(`${root}/app`)).toEqual({
+      name: '@druxt/core',
+      range: '^2.0.0',
+      installed: '2.0.1',
+    })
+  })
+
   test('is undefined when the part has no Druxt', async () => {
     const dir = tmp()
     writeTree(dir, { 'package.json': { dependencies: { nuxt: '2.15.8' } } })
@@ -247,6 +261,13 @@ describe('one package of a part', () => {
     const dir = tmp()
     writeTree(dir, { 'package.json': {} })
     expect(await nuxt.package(dir, 'druxt-blocks')).toBeUndefined()
+  })
+
+  test('is undefined for a name an object has by inheritance', async () => {
+    const dir = tmp()
+    writeTree(dir, { 'package.json': { dependencies: {} } })
+    expect(await nuxt.package(dir, 'constructor')).toBeUndefined()
+    expect(await nuxt.package(dir, 'toString')).toBeUndefined()
   })
 
   test('is undefined for a kind with no such packages', async () => {

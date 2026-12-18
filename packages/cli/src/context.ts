@@ -1,7 +1,7 @@
 import { downloadTemplate } from 'giget'
 import { findOnPath } from './commands-on-path.js'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { installDependencies } from './install.js'
 import { DEFAULT_MODULE_REGISTRY } from './modules/registry.js'
 import { bundledRegistryDir } from './package-root.js'
@@ -82,7 +82,10 @@ export function cacheDirectory(
   env: Record<string, string | undefined>
 ): string {
   if (env.DRX_CACHE_DIR) return env.DRX_CACHE_DIR
-  const base = env.XDG_CACHE_HOME ?? join(env.HOME ?? homedir(), '.cache')
+  // The XDG specification says an empty or relative value is ignored.
+  const xdg = env.XDG_CACHE_HOME
+  const base =
+    xdg && isAbsolute(xdg) ? xdg : join(env.HOME ?? homedir(), '.cache')
   return join(base, 'drx')
 }
 
